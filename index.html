@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Boliches Soft</title>
+<!-- BOLICHES SOFT v18.2 — fix Consumiciones: con cámara, se frena tras cada trago (botón "Escanear siguiente") para no marcar solos los QR hermanos de la misma compra. Puerta/Tarjetas sin cambios. -->
+<meta name="app-version" content="v18.2">
 <meta name="theme-color" content="#0A0A12">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -1010,6 +1012,10 @@ async function stockTiendaDescontar(nombre, refCode){
 // del trago. NO imprime entrada de puerta ni suma ingreso de puerta.
 async function procesarScanVale(code){
   ST._scanBusy=true;
+  // Con cámara: después de leer un trago, la frenamos hasta que el barman toque
+  // "Escanear siguiente". Evita que, con varios QR en pantalla, la cámara marque
+  // sola los hermanos de la misma compra (y los queme sin querer).
+  const cont = ST._camActive ? '<button class="btn btn-accent btn-block" style="margin-top:.7rem;font-size:1.15rem;padding:.9rem" onclick="valeSiguiente()">▶️ Escanear siguiente</button>' : '';
   setScanResult('','<div class="big">⏳</div><div class="sub2">Validando trago…</div>');
   try{
     const {data,error}=await sbPase.rpc('marcar_vale_entregado',{p_qr:code});
@@ -1017,7 +1023,8 @@ async function procesarScanVale(code){
     const res=(Array.isArray(data)?data[0]:data)||{};
     const prod=String(res.producto_nombre||'Trago').replace(/[<>]/g,'');
     if(res.ok===true){
-      setScanResult('ok','<div class="big">✅ ENTREGAR</div><div class="sub2" style="font-weight:800;font-size:1.5rem;margin-top:.2rem">'+prod+'</div>');
+      if(ST._camActive) ST._valeHold=true;
+      setScanResult('ok','<div class="big">✅ ENTREGAR</div><div class="sub2" style="font-weight:800;font-size:1.5rem;margin-top:.2rem">'+prod+'</div>'+cont);
       beep(true);
       ST.tragosCount=(ST.tragosCount||0)+1;
       const cc=$('scan-contador'); if(cc) cc.textContent='Consumiciones entregadas: '+ST.tragosCount;
@@ -1026,6 +1033,7 @@ async function procesarScanVale(code){
       logIngreso('🥤 Trago entregado · '+prod, true);
     } else if(res.estado==='entregado'){
       beep(false);
+      if(ST._camActive) ST._valeHold=true;
       setScanResult('','');
       // Fecha/hora de la entrega: toma el primer campo que venga de PASE (nombre puede variar)
       const rawFecha = res.entregado_at || res.used_at || res.fecha || res.entregado || res.updated_at || res.created_at || null;
@@ -1036,17 +1044,27 @@ async function procesarScanVale(code){
           detalleV='<div style="font-size:1.05rem;color:var(--muted);margin-top:.35rem">Entregado el '+d.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'})+' a las '+d.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})+'</div>';
         }
       }
-      modal('<div style="text-align:center;padding:.4rem 0"><div style="font-size:3.2rem;line-height:1">⛔</div><div style="font-size:1.7rem;font-weight:800;color:var(--danger);margin:.35rem 0 .1rem">YA ENTREGADO</div><div style="font-size:1.4rem;font-weight:700">'+prod+'</div>'+detalleV+'</div><button class="btn btn-danger btn-block btn-lg" style="margin-top:1.1rem" onclick="closeModal()">Cerrar</button>');
+      modal('<div style="text-align:center;padding:.4rem 0"><div style="font-size:3.2rem;line-height:1">⛔</div><div style="font-size:1.7rem;font-weight:800;color:var(--danger);margin:.35rem 0 .1rem">YA ENTREGADO</div><div style="font-size:1.4rem;font-weight:700">'+prod+'</div>'+detalleV+'</div><button class="btn btn-danger btn-block btn-lg" style="margin-top:1.1rem" onclick="valeSiguiente()">Cerrar</button>');
       logIngreso('🥤 Trago ya entregado · '+prod, false);
     } else {
       beep(false);
-      setScanResult('err','<div class="big">⛔ '+String(res.mensaje||'QR no válido').replace(/[<>]/g,'')+'</div>');
+      if(ST._camActive) ST._valeHold=true;
+      setScanResult('err','<div class="big">⛔ '+String(res.mensaje||'QR no válido').replace(/[<>]/g,'')+'</div>'+cont);
       logIngreso('🥤 '+(res.mensaje||'Trago no válido'), false);
     }
   }catch(e){
-    setScanResult('err','<div class="big">Error de conexión</div><div class="sub2">Probá de nuevo</div>');
+    if(ST._camActive) ST._valeHold=true;
+    setScanResult('err','<div class="big">Error de conexión</div><div class="sub2">Probá de nuevo</div>'+cont);
   } finally { ST._scanBusy=false; }
 }
+
+// Re-arma la cámara para el próximo trago (libera el freno anti-doble-marcado)
+window.valeSiguiente=function(){
+  ST._valeHold=false;
+  closeModal();
+  setScanResult('','');
+  const i=$('scan-input'); if(i) i.focus();
+};
 
 async function procesarScan(raw){
   const code=extraerCodigoQR(raw);
@@ -1210,7 +1228,7 @@ async function toggleCamara(){
     ST._cam=new Html5Qrcode('qr-reader', { experimentalFeatures:{ useBarCodeDetectorIfSupported:false }, verbose:false });
     ST._camActive=true;
     await ST._cam.start({facingMode:'environment'}, {fps:10, qrbox:{width:180,height:180}, aspectRatio:1.0},
-      (txt)=>{ procesarScan(txt); },
+      (txt)=>{ if(ST._valeHold){ return; } procesarScan(txt); },
       ()=>{}
     );
   }catch(e){
@@ -1227,6 +1245,7 @@ function stopCamara(){
     try{ ST._cam.stop().then(()=>{ try{ST._cam.clear();}catch(e){} }).catch(()=>{}); }catch(e){}
   }
   ST._camActive=false;
+  ST._valeHold=false;
   if(box){ box.style.display='none'; box.innerHTML=''; }
 }
 async function cargarMarcaTicket(){
